@@ -1,30 +1,54 @@
+//! Configuration loaded entirely from environment variables.
+//!
+//! All settings are read once at startup via [`AppConfig::from_env`]. OIDC client
+//! registrations use a Traefik-style numbered pattern (`OIDC_CLIENT_0_ID`, etc.)
+//! for easy management in Docker/Coolify environments.
+
 use std::net::SocketAddr;
 
 use crate::error::AppError;
 
+/// A registered OIDC client (relying party).
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     pub client_id: String,
     pub client_secret: String,
+    /// One or more allowed redirect URIs. Matched exactly, no wildcards.
     pub redirect_uris: Vec<String>,
 }
 
+/// All application configuration, loaded from environment variables.
 #[derive(Debug)]
 pub struct AppConfig {
+    /// Base URL of the coops.pt API (e.g. `https://api.coops.pt`).
     pub coops_api_base_url: String,
+    /// API key sent as the `Api-Secret` header on `GET /users/{id}` requests.
     pub coops_api_key: String,
+    /// PEM-encoded RSA public key for verifying coops.pt JWTs.
     pub coops_rsa_public_key: Vec<u8>,
+    /// Public URL of this OIDC server. Must match what clients are configured to use.
     pub issuer_url: String,
+    /// PEM-encoded RSA private key for signing our own JWTs.
     pub oidc_rsa_private_key: Vec<u8>,
+    /// Registered OIDC clients.
     pub clients: Vec<ClientConfig>,
+    /// Secret for encrypting SSO session cookies (64+ characters).
     pub session_secret: String,
+    /// Address to bind the HTTP server to.
     pub listen_addr: SocketAddr,
+    /// Lifetime of ID tokens and access tokens in seconds.
     pub id_token_lifetime: u64,
+    /// Lifetime of authorization codes in seconds.
     pub auth_code_lifetime: u64,
+    /// Lifetime of SSO session cookies in seconds.
     pub session_lifetime: u64,
 }
 
 impl AppConfig {
+    /// Load configuration from environment variables.
+    ///
+    /// Panics with a clear message if required variables are missing.
+    /// See `.env.example` for a full reference of supported variables.
     pub fn from_env() -> Result<Self, AppError> {
         let coops_api_base_url = required_env("COOPS_PT_API_BASE_URL")?;
         let coops_api_key = required_env("COOPS_PT_API_KEY")?;
@@ -65,6 +89,7 @@ impl AppConfig {
         })
     }
 
+    /// Look up a registered client by its `client_id`.
     pub fn find_client(&self, client_id: &str) -> Option<&ClientConfig> {
         self.clients.iter().find(|c| c.client_id == client_id)
     }
@@ -74,10 +99,11 @@ fn required_env(name: &str) -> Result<String, AppError> {
     std::env::var(name).map_err(|_| AppError::ConfigError(format!("{name} is required")))
 }
 
+/// Load a PEM key from an env var or a file path env var.
+///
+/// Tries `{name}` first (replacing literal `\n` with real newlines for Coolify
+/// compatibility), then `{name}_FILE` as a file path fallback.
 fn load_key_from_env(name: &str) -> Result<Vec<u8>, AppError> {
-    // Try direct value first, then file path.
-    // Replace literal "\n" with actual newlines — Coolify and other UIs
-    // often serialize multiline PEM values this way.
     if let Ok(val) = std::env::var(name) {
         return Ok(val.replace("\\n", "\n").into_bytes());
     }
@@ -92,11 +118,11 @@ fn load_key_from_env(name: &str) -> Result<Vec<u8>, AppError> {
     )))
 }
 
-/// Load clients from numbered env vars:
-///   OIDC_CLIENT_0_ID, OIDC_CLIENT_0_SECRET, OIDC_CLIENT_0_REDIRECT_URI
-///   OIDC_CLIENT_1_ID, OIDC_CLIENT_1_SECRET, OIDC_CLIENT_1_REDIRECT_URI
-///   ...
-/// Stops at the first missing _ID. Comma-separated redirect URIs.
+/// Load OIDC clients from numbered env vars.
+///
+/// Reads `OIDC_CLIENT_0_ID`, `OIDC_CLIENT_0_SECRET`, `OIDC_CLIENT_0_REDIRECT_URI`,
+/// then `OIDC_CLIENT_1_*`, etc. Stops at the first missing `_ID`.
+/// Multiple redirect URIs per client are comma-separated.
 fn load_clients_from_env() -> Result<Vec<ClientConfig>, AppError> {
     load_clients(|key| std::env::var(key).ok())
 }
@@ -204,7 +230,6 @@ mod tests {
         let vars: HashMap<&str, &str> = HashMap::from([
             ("OIDC_CLIENT_0_ID", "broken"),
             ("OIDC_CLIENT_0_REDIRECT_URI", "https://example.com/cb"),
-            // missing OIDC_CLIENT_0_SECRET
         ]);
 
         let result = load_clients(|key| vars.get(key).map(|v| v.to_string()));

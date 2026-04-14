@@ -1,3 +1,9 @@
+//! Test utilities for building a fully configured app with mock upstream.
+//!
+//! Used by both unit tests and integration tests. Generates a fresh RSA keypair
+//! per test invocation (via OpenSSL CLI) and wires up an [`AppState`] with a
+//! single test client.
+
 use axum::Router;
 use jsonwebtoken::EncodingKey;
 use std::process::Command;
@@ -5,9 +11,11 @@ use std::process::Command;
 use crate::config::{AppConfig, ClientConfig};
 use crate::state::AppState;
 
-/// Build a test app with a mock upstream URL and a fresh RSA keypair.
-/// Returns the router, the shared state, and the upstream encoding key
-/// (so tests can sign fake upstream JWTs).
+/// Build a test app pointing at a mock upstream server.
+///
+/// Returns `(router, state, encoding_key)`. The encoding key is the same RSA
+/// key used for both our tokens and the mock upstream, so tests can sign fake
+/// coops.pt JWTs with it.
 pub fn build_test_app(upstream_url: &str) -> (Router, AppState, EncodingKey) {
     let (private_pem, public_pem) = generate_test_keypair();
 

@@ -1,3 +1,9 @@
+//! OIDC discovery and JWKS endpoints.
+//!
+//! These are the entry points for OIDC clients: they fetch the discovery document
+//! to learn about our endpoints, then fetch the JWKS to get our public key for
+//! verifying id_tokens. Both responses are cacheable.
+
 use axum::Json;
 use axum::extract::State;
 use axum::http::header;
@@ -5,6 +11,10 @@ use axum::response::IntoResponse;
 
 use crate::state::AppState;
 
+/// `GET /.well-known/openid-configuration`
+///
+/// Returns the OIDC discovery document. All endpoint URLs are derived from
+/// the `OIDC_ISSUER_URL` config value.
 pub async fn openid_configuration(State(state): State<AppState>) -> impl IntoResponse {
     let issuer = &state.config.issuer_url;
 
@@ -28,6 +38,10 @@ pub async fn openid_configuration(State(state): State<AppState>) -> impl IntoRes
     ([(header::CACHE_CONTROL, "public, max-age=3600")], Json(doc))
 }
 
+/// `GET /.well-known/jwks.json`
+///
+/// Returns our RSA public key in JWKS format. OIDC clients use this to verify
+/// the signature on id_tokens. Pre-computed at startup in [`crate::crypto::CryptoKeys`].
 pub async fn jwks(State(state): State<AppState>) -> impl IntoResponse {
     (
         [(header::CACHE_CONTROL, "public, max-age=3600")],

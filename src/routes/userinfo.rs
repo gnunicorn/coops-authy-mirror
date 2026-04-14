@@ -1,3 +1,8 @@
+//! UserInfo endpoint — returns user claims from an access token.
+//!
+//! `GET /userinfo` reads user claims directly from the access token JWT.
+//! No upstream API call is needed because the access token embeds all claims.
+
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -15,6 +20,10 @@ pub struct UserinfoResponse {
     pub preferred_username: String,
 }
 
+/// `GET /userinfo` — return user claims for a valid access token.
+///
+/// Extracts the `Bearer` token from the `Authorization` header, verifies it
+/// (signature, expiry, `typ: "at+jwt"`), and returns the embedded user claims.
 pub async fn userinfo(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
     let token = match extract_bearer_token(&headers) {
         Some(t) => t,

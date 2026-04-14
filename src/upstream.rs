@@ -1,10 +1,19 @@
+//! HTTP client for the coops.pt API.
+//!
+//! Two operations:
+//! - [`remote_login`]: authenticates a user via `POST /auth` (email + password → JWT)
+//! - [`get_user_details`]: fetches the full user profile via `GET /users/{id}`
+//!
+//! The login request intentionally omits `Content-Type: application/json` to match
+//! the behavior of the existing Python implementation (`requests.post(data=json.dumps(...))`).
+
 use reqwest::Client;
 use serde_json::json;
 
 use crate::error::AppError;
 use crate::models::{UpstreamAuthResponse, UpstreamUserData, UpstreamUserResponse};
 
-/// Result of an authentication attempt against coops.pt
+/// Result of an authentication attempt against coops.pt.
 #[derive(Debug, PartialEq)]
 pub struct AuthResult {
     pub success: bool,
@@ -12,7 +21,10 @@ pub struct AuthResult {
     pub refresh_token: Option<String>,
 }
 
-/// Authenticate a user against coops.pt POST /auth
+/// Authenticate a user by forwarding credentials to `POST {base_url}/auth`.
+///
+/// Returns the access and refresh JWTs on success. On non-200 responses,
+/// returns `success: false` without an error (invalid credentials are not errors).
 pub async fn remote_login(
     client: &Client,
     base_url: &str,
@@ -53,7 +65,10 @@ pub async fn remote_login(
     })
 }
 
-/// Fetch user details from coops.pt GET /users/{id}
+/// Fetch a user's full profile from `GET {base_url}/users/{user_id}`.
+///
+/// Requires the `Api-Secret` header (the `COOPS_PT_API_KEY` env var).
+/// Returns an error on non-200 responses.
 pub async fn get_user_details(
     client: &Client,
     base_url: &str,
@@ -86,7 +101,6 @@ mod tests {
     use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    // Mirrors Python: test_remoteLogin_requestFails_returnsNone
     #[tokio::test]
     async fn remote_login_request_fails_returns_failure() {
         let mock_server = MockServer::start().await;
@@ -114,7 +128,6 @@ mod tests {
         );
     }
 
-    // Mirrors Python: test_remoteLogin_requestSucceeds_validatesAndReturnsTokens
     #[tokio::test]
     async fn remote_login_request_succeeds_returns_tokens() {
         let mock_server = MockServer::start().await;

@@ -1,3 +1,19 @@
+//! Authorization endpoint — the core of the OIDC flow.
+//!
+//! Handles both `GET /authorize` (show login form or SSO redirect) and
+//! `POST /authorize` (process login, authenticate against coops.pt, issue auth code).
+//!
+//! ## Flow
+//!
+//! 1. OIDC client redirects user here with `response_type=code` and standard params.
+//! 2. `GET` handler checks for an existing SSO session cookie:
+//!    - Valid session → skip login, issue auth code, redirect back immediately.
+//!    - No session → render login form with OIDC params as hidden fields.
+//! 3. User submits credentials via `POST`.
+//! 4. `POST` handler authenticates against coops.pt, fetches user profile,
+//!    creates a signed auth code JWT, sets an SSO session cookie, and redirects
+//!    back to the client with the code.
+
 use axum::Form;
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
@@ -6,7 +22,7 @@ use serde::Deserialize;
 
 use crate::models::{AuthCodeClaims, SessionClaims, UpstreamClaims};
 use crate::state::AppState;
-use crate::{upstream};
+use crate::upstream;
 
 #[derive(Debug, Deserialize)]
 pub struct AuthorizeParams {
@@ -30,7 +46,11 @@ pub struct LoginForm {
     pub nonce: Option<String>,
 }
 
-/// GET /authorize — check session cookie, or show login form
+/// `GET /authorize` — entry point for the OIDC authorization code flow.
+///
+/// Validates the OIDC query parameters (`response_type`, `client_id`, `redirect_uri`),
+/// then either issues an auth code immediately (if a valid SSO session cookie exists)
+/// or renders the login form.
 pub async fn get_authorize(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
@@ -51,7 +71,12 @@ pub async fn get_authorize(
     Html(html).into_response()
 }
 
-/// POST /authorize — handle login form submission
+/// `POST /authorize` — process the login form submission.
+///
+/// Authenticates the user against coops.pt (`POST /auth`), verifies the returned
+/// JWT, fetches the full user profile (`GET /users/{id}`), then issues a signed
+/// auth code and sets an SSO session cookie. On failure, re-renders the login
+/// form with an error message.
 pub async fn post_authorize(
     State(state): State<AppState>,
     Form(form): Form<LoginForm>,

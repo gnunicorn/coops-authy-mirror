@@ -1,3 +1,12 @@
+//! Token endpoint — exchanges authorization codes for OIDC tokens.
+//!
+//! `POST /token` accepts an authorization code (from the `/authorize` redirect),
+//! validates it, and returns an id_token + access_token. No upstream API call is
+//! needed here because the auth code JWT already contains all user claims.
+//!
+//! Supports both `client_secret_post` (credentials in the form body) and
+//! `client_secret_basic` (HTTP Basic auth header) for client authentication.
+
 use axum::Form;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -42,7 +51,11 @@ fn oauth_error(status: StatusCode, error: &str, desc: &str) -> impl IntoResponse
     )
 }
 
-/// POST /token — exchange authorization code for tokens
+/// `POST /token` — exchange an authorization code for id_token + access_token.
+///
+/// Validates the client credentials, verifies the auth code JWT (signature, expiry,
+/// `typ` header, client_id match, redirect_uri match), then signs and returns
+/// fresh id_token and access_token JWTs.
 pub async fn token(
     State(state): State<AppState>,
     headers: HeaderMap,

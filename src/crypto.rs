@@ -1,3 +1,17 @@
+//! RSA key management, JWT signing/verification, and JWKS generation.
+//!
+//! [`CryptoKeys`] is initialized once at startup and shared across all handlers.
+//! It holds two separate key contexts:
+//!
+//! - **Our keys** (signing + verification): used for auth codes, id_tokens, access_tokens,
+//!   and session cookies. The public components are exposed via the JWKS endpoint.
+//! - **Upstream key** (verification only): used to verify JWTs returned by the coops.pt
+//!   `POST /auth` endpoint.
+//!
+//! Token confusion between different JWT types is prevented by the `typ` header:
+//! each token type uses a distinct value (`auth_code+jwt`, `jwt`, `at+jwt`, `session+jwt`),
+//! and [`CryptoKeys::verify`] checks it on every decode.
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{
     Algorithm, DecodingKey, EncodingKey, Header, TokenData, Validation, decode, encode,
@@ -15,13 +29,18 @@ pub struct CryptoKeys {
     pub decoding_key: DecodingKey,
     /// coops.pt RSA public key for verifying upstream JWTs.
     pub upstream_decoding_key: DecodingKey,
-    /// Key ID for our signing key (SHA-256 thumbprint prefix).
+    /// Key ID included in JWT headers and the JWKS response.
     pub kid: String,
-    /// Precomputed JWKS JSON value.
+    /// Precomputed JWKS JSON value, served at `/.well-known/jwks.json`.
     pub jwks: serde_json::Value,
 }
 
 impl CryptoKeys {
+    /// Initialize from PEM-encoded keys.
+    ///
+    /// Derives the public key components (n, e) from the private key for the JWKS
+    /// endpoint and for verifying our own tokens. The `kid` is a truncated hash
+    /// of the public key components.
     pub fn new(
         our_private_key_pem: &[u8],
         upstream_public_key_pem: &[u8],
@@ -38,7 +57,6 @@ impl CryptoKeys {
         let n_b64 = URL_SAFE_NO_PAD.encode(&n_bytes);
         let e_b64 = URL_SAFE_NO_PAD.encode(&e_bytes);
 
-        // kid = first 16 chars of SHA-256 of the public key DER
         let kid = {
             use sha1::Digest;
             let mut hasher = sha1::Sha1::new();
@@ -68,7 +86,10 @@ impl CryptoKeys {
         })
     }
 
-    /// Sign a JWT with our private key, using the given typ header.
+    /// Sign claims as a JWT with our private key.
+    ///
+    /// The `typ` parameter is set in the JWT header to distinguish token types
+    /// (e.g. `"auth_code+jwt"`, `"jwt"`, `"at+jwt"`, `"session+jwt"`).
     pub fn sign<T: Serialize>(&self, claims: &T, typ: &str) -> Result<String, AppError> {
         let header = Header {
             alg: Algorithm::RS256,
@@ -80,7 +101,10 @@ impl CryptoKeys {
             .map_err(|e| AppError::CryptoError(format!("failed to sign token: {e}")))
     }
 
-    /// Verify and decode a JWT we issued, checking the typ header.
+    /// Verify and decode a JWT that we issued.
+    ///
+    /// Checks the RS256 signature against our public key, validates expiry,
+    /// and verifies the `typ` header matches `expected_typ` to prevent token confusion.
     pub fn verify<T: DeserializeOwned>(
         &self,
         token: &str,
@@ -93,7 +117,6 @@ impl CryptoKeys {
         let token_data = decode::<T>(token, &self.decoding_key, &validation)
             .map_err(|e| AppError::InvalidToken(format!("token verification failed: {e}")))?;
 
-        // Check typ header
         let typ = token_data.header.typ.as_deref().unwrap_or("");
         if typ != expected_typ {
             return Err(AppError::InvalidToken(format!(
@@ -106,10 +129,12 @@ impl CryptoKeys {
     }
 
     /// Verify a JWT from the upstream coops.pt API.
+    ///
+    /// Uses the coops.pt RSA public key. Does not check audience (coops.pt tokens
+    /// don't include an `aud` claim).
     pub fn verify_upstream<T: DeserializeOwned>(&self, token: &str) -> Result<T, AppError> {
         let mut validation = Validation::new(Algorithm::RS256);
         validation.validate_exp = true;
-        // coops.pt tokens don't have aud claim
         validation.validate_aud = false;
 
         let token_data =
@@ -121,14 +146,15 @@ impl CryptoKeys {
     }
 }
 
-/// Extract (n, e) as raw bytes from an RSA private key PEM.
+/// Extract the RSA public key components (n, e) as raw bytes from a PEM private key.
+///
+/// Handles both PKCS#1 and PKCS#8 formats by recursively walking the ASN.1 structure.
 fn extract_rsa_public_components_raw(
     private_key_pem: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), AppError> {
     let pem_str = std::str::from_utf8(private_key_pem)
         .map_err(|_| AppError::CryptoError("private key PEM is not valid UTF-8".into()))?;
 
-    // Strip PEM headers and decode base64
     let b64: String = pem_str
         .lines()
         .filter(|l| !l.starts_with("-----"))
@@ -137,7 +163,6 @@ fn extract_rsa_public_components_raw(
         .decode(&b64)
         .map_err(|e| AppError::CryptoError(format!("failed to decode PEM base64: {e}")))?;
 
-    // Parse ASN.1 DER
     let blocks = from_der(&der)
         .map_err(|e| AppError::CryptoError(format!("failed to parse key DER: {e}")))?;
 
@@ -156,12 +181,11 @@ fn extract_rsa_public_components_raw(
     Ok((integers[1].clone(), integers[2].clone()))
 }
 
-/// Recursively extract integer byte values from ASN.1 blocks.
+/// Recursively walk ASN.1 blocks to find the PKCS#1 RSA key integers.
 fn extract_integers_from_rsa_key(blocks: &[ASN1Block]) -> Option<Vec<Vec<u8>>> {
     for block in blocks {
         match block {
             ASN1Block::Sequence(_, children) => {
-                // Check if this sequence starts with an integer (PKCS#1 RSA key)
                 if children.len() >= 3 {
                     if let ASN1Block::Integer(_, _) = &children[0] {
                         let mut ints = Vec::new();
@@ -176,11 +200,9 @@ fn extract_integers_from_rsa_key(blocks: &[ASN1Block]) -> Option<Vec<Vec<u8>>> {
                         }
                     }
                 }
-                // Recurse into PKCS#8 wrapper
                 if let Some(result) = extract_integers_from_rsa_key(children) {
                     return Some(result);
                 }
-                // Check for OctetString containing a nested SEQUENCE (PKCS#8)
                 for child in children {
                     if let ASN1Block::OctetString(_, data) = child {
                         if let Ok(inner) = from_der(data) {
@@ -203,7 +225,6 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     fn generate_test_keypair() -> (Vec<u8>, Vec<u8>) {
-        // Use openssl to generate a test keypair
         use std::process::Command;
 
         let output = Command::new("openssl")
@@ -308,7 +329,7 @@ mod tests {
         assert_eq!(key["use"], "sig");
         assert_eq!(key["alg"], "RS256");
         assert_eq!(key["kid"], keys.kid);
-        assert!(key["n"].as_str().unwrap().len() > 100); // RSA modulus is large
+        assert!(key["n"].as_str().unwrap().len() > 100);
         assert!(key["e"].as_str().unwrap().len() > 0);
     }
 
@@ -327,7 +348,7 @@ mod tests {
 
         let token = keys.sign(&claims, "jwt").unwrap();
 
-        // Verify using the JWKS components (simulating what Mattermost would do)
+        // Verify using the JWKS components (simulating what an OIDC client would do)
         let n_b64 = keys.jwks["keys"][0]["n"].as_str().unwrap();
         let e_b64 = keys.jwks["keys"][0]["e"].as_str().unwrap();
 
@@ -345,7 +366,6 @@ mod tests {
     #[test]
     fn verify_upstream_token() {
         let (private_pem, public_pem) = generate_test_keypair();
-        // Use same keypair as "upstream" for testing
         let keys = CryptoKeys::new(&private_pem, &public_pem).unwrap();
 
         let now = chrono::Utc::now().timestamp();
@@ -360,7 +380,6 @@ mod tests {
             iss: "admin".into(),
         };
 
-        // Sign with the "upstream" key (using same key for test simplicity)
         let header = Header::new(Algorithm::RS256);
         let token = encode(&header, &upstream_claims, &keys.encoding_key).unwrap();
 
