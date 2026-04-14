@@ -13,7 +13,7 @@ COPY src/ src/
 RUN touch src/main.rs src/lib.rs && cargo build --release
 
 # Stage 2: Runtime
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/coops-authy /usr/local/bin/coops-authy
 EXPOSE 8080
