@@ -90,6 +90,8 @@ pub async fn post_authorize(
         nonce: form.nonce.clone(),
     };
 
+    tracing::debug!(?params, "authorizing");
+
     // Re-validate OIDC params
     let _client = match validate_authorize_params(&state, &params) {
         Err(resp) => return resp,
@@ -292,14 +294,18 @@ fn validate_authorize_params<'a>(
 
     let client_id = params.client_id.as_deref().unwrap_or("");
     let client = state.config.find_client(client_id).ok_or_else(|| {
-        (StatusCode::BAD_REQUEST, "invalid_client: unknown client_id").into_response()
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid_client: '{client_id}' unknown"),
+        )
+            .into_response()
     })?;
 
     let redirect_uri = params.redirect_uri.as_deref().unwrap_or("");
     if !client.redirect_uris.iter().any(|u| u == redirect_uri) {
         return Err((
             StatusCode::BAD_REQUEST,
-            "invalid_request: redirect_uri not registered",
+            format!("invalid_request: '{redirect_uri}' not registered"),
         )
             .into_response());
     }
